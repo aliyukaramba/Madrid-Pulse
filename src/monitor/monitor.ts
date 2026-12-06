@@ -109,6 +109,13 @@ export async function runMonitorTick(env: Env, trigger: 'cron' | 'http'): Promis
           entityId: inserted[0].id,
           metadata: { xPostId: post.id, mode: client.mode },
         });
+        // Hand off to classification. If the send fails, the row stays DISCOVERED and the
+        // classify-pending sweep picks it up, so a send failure never loses a post.
+        try {
+          await env.AI_QUEUE.send({ type: 'classify', newsId: inserted[0].id });
+        } catch (err) {
+          await logEvent(db, { level: 'WARN', event: 'QUEUE_SEND_FAILED', message: String(err), entityType: 'news', entityId: inserted[0].id });
+        }
       } else {
         duplicates++;
         await logEvent(db, {

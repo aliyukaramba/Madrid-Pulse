@@ -23,6 +23,8 @@ export interface Env {
   ENVIRONMENT: string;
   /** 'mock' serves fixture data with no X calls; 'live' calls the X API. */
   X_MODE: 'live' | 'mock';
+  /** 'mock' returns deterministic, labelled classifications with no OpenAI calls. */
+  AI_MODE: 'live' | 'mock';
   R2_PUBLIC_BASE_URL: string;
   OPENAI_TEXT_MODEL: string;
   OPENAI_IMAGE_MODEL: string;

@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { count, desc, eq, gte, inArray, isNotNull } from 'drizzle-orm';
 import type { Env } from './env';
 import { runMonitorTick } from './monitor/monitor';
+import { classifyNews } from './ai/classify';
+import { AIError } from './ai/types';
 import { createXClient } from './x/client';
 import { XApiError } from './x/types';
 import { getDb, logEvent, type Db } from './db/client';
@@ -69,7 +71,8 @@ app.use('*', async (c, next) => {
 
 // ---------- Session authentication (default-deny) ----------
 app.use('*', async (c, next) => {
-  if (PUBLIC_PATHS.has(c.req.path)) return next();
+  // /internal/* endpoints authenticate with the CRON_SECRET bearer token inside each route.
+  if (PUBLIC_PATHS.has(c.req.path) || c.req.path.startsWith('/internal/')) return next();
 
   const token = getCookie(c, SESSION_COOKIE);
   const userId = token ? await verifySession(token, c.env.AUTH_SECRET) : null;
@@ -422,22 +425,71 @@ app.get('/api/health', async (c) => {
   return c.json({ status: dbOk ? 'ok' : 'degraded', environment: c.env.ENVIRONMENT, time: new Date().toISOString() }, dbOk ? 200 : 503);
 });
 
-// Cron-only endpoint. Fails closed when CRON_SECRET is unset.
-app.post('/internal/cron/monitor', async (c) => {
-  const expectedSecret = c.env.CRON_SECRET;
-  if (!expectedSecret) return c.json({ error: 'CRON_SECRET not configured' }, 503);
-  const header = c.req.header('authorization') ?? '';
+// Bearer-token check for machine endpoints. Fails closed when CRON_SECRET is unset.
+async function cronAuthorised(req: Request, env: Env): Promise<boolean> {
+  const expectedSecret = env.CRON_SECRET;
+  if (!expectedSecret) return false;
+  const header = req.headers.get('authorization') ?? '';
   const presented = header.startsWith('Bearer ') ? header.slice(7) : '';
   const enc = new TextEncoder();
-  if (!timingSafeEqual(enc.encode(presented), enc.encode(expectedSecret))) {
-    return c.json({ error: 'Unauthorized' }, 401);
-  }
+  return timingSafeEqual(enc.encode(presented), enc.encode(expectedSecret));
+}
+
+app.post('/internal/cron/monitor', async (c) => {
+  if (!c.env.CRON_SECRET) return c.json({ error: 'CRON_SECRET not configured' }, 503);
+  if (!(await cronAuthorised(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
   const result = await runMonitorTick(c.env, 'http');
   return c.json(result, 200);
 });
 
+// Recovery and testing: classify up to N stored posts that are still DISCOVERED.
+app.post('/internal/jobs/classify-pending', async (c) => {
+  if (!c.env.CRON_SECRET) return c.json({ error: 'CRON_SECRET not configured' }, 503);
+  if (!(await cronAuthorised(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
+  const limit = Math.min(Number(c.req.query('limit') ?? 10) || 10, 50);
+  const pending = await getDb(c.env.DB)
+    .select({ id: schema.news.id })
+    .from(schema.news)
+    .where(eq(schema.news.status, 'DISCOVERED'))
+    .limit(limit)
+    .all();
+  const outcomes: Record<string, number> = {};
+  for (const row of pending) {
+    try {
+      const outcome = await classifyNews(c.env, row.id);
+      outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
+    } catch {
+      outcomes.TRANSIENT_ERROR = (outcomes.TRANSIENT_ERROR ?? 0) + 1;
+    }
+  }
+  return c.json({ processed: pending.length, outcomes }, 200);
+});
+
+const QueueMessageSchema = z.object({ type: z.literal('classify'), newsId: z.string().min(1).max(64) });
+
 export default {
   fetch: app.fetch,
+  async queue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
+    for (const msg of batch.messages) {
+      const parsed = QueueMessageSchema.safeParse(msg.body);
+      if (!parsed.success) {
+        // Malformed message: acknowledge so it does not retry forever.
+        await logEvent(getDb(env.DB), { level: 'ERROR', event: 'QUEUE_MESSAGE_INVALID', message: 'Dropped malformed AI queue message' });
+        msg.ack();
+        continue;
+      }
+      try {
+        await classifyNews(env, parsed.data.newsId);
+        msg.ack();
+      } catch (err) {
+        if (err instanceof AIError && err.kind === 'TRANSIENT') {
+          msg.retry({ delaySeconds: 30 });
+        } else {
+          msg.ack();
+        }
+      }
+    }
+  },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(runMonitorTick(env, 'cron'));
   },

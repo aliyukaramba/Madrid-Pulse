@@ -10,7 +10,7 @@ Automated Real Madrid news intelligence and X publishing platform, built to run 
 |---|---|---|
 | 1 | Project init, Cloudflare config, D1 schema + migrations, authentication, admin dashboard shell, health, audit logs | **Done** |
 | 2 | X API connection (OAuth 1.0a + bearer), official account verification by ID, news monitoring, duplicate detection, news feed, mock X mode | **Done (live X path untested against the real API)** |
-| 3 | AI classification (Zod-validated), importance filter, caption generation | Not started |
+| 3 | AI classification (Zod-validated), guardrails, importance scoring, draft captions, mock AI mode | **Done (live OpenAI path untested against the real API)** |
 | 4 | Player database, graphic templates, image generation, R2 integration | Not started |
 | 5 | X media upload, automatic publishing, publishing history, retry handling | Not started |
 | 6 | Cron automation, queue consumers, security hardening, test suite, production deploy | Not started |
@@ -178,6 +178,30 @@ curl -X POST -H "Authorization: Bearer $CRON_SECRET" http://localhost:8787/inter
 ```
 
 X access is paid and tiered. Confirm your tier can read the timeline before enabling `live`.
+
+## Phase 3: AI classification
+
+Each new post is queued on `AI_QUEUE`. The queue consumer classifies it and writes one of three outcomes:
+
+- **CLASSIFIED**: important, in an enabled category, at or above the confidence threshold (default 0.90). Gets a draft caption.
+- **NEEDS_REVIEW**: below threshold, a Starting XI without exactly 11 verified players, an unconfirmed transfer, or a caption that names a player the source doesn't mention. Gets a draft caption for a human to check.
+- **IGNORED**: not important, or in a disabled category. No caption.
+
+Model output is never trusted. It is validated by Zod, then checked by deterministic guardrails (`src/ai/guardrails.ts`). Players the source post does not name are removed and flagged.
+
+**Mock mode (default):** `AI_MODE=mock`. Keyword rules only, every output labelled `[MOCK]`.
+
+**Live mode:** set `AI_MODE=live`, `OPENAI_API_KEY`, and `OPENAI_TEXT_MODEL` (a model you have access to). Calls use the Responses API with strict JSON-schema output.
+
+Recovery and testing without the queue:
+
+```bash
+curl -X POST -H "Authorization: Bearer $CRON_SECRET" "http://localhost:8787/internal/jobs/classify-pending?limit=10"
+```
+
+This classifies up to 10 posts still in DISCOVERED and returns the outcome counts. Replaying it is safe.
+
+Errors: transient failures (OpenAI 429 or 5xx) return the post to the queue for retry. Permanent failures mark it FAILED with the reason.
 
 ## Production security checklist
 

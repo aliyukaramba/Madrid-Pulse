@@ -302,7 +302,7 @@ export function newsPage(rows: NewsRow[], email: string, monitor: { lastStatus: 
       const media = r.mediaJson ? (JSON.parse(r.mediaJson) as unknown[]).length : 0;
       return `<tr>
 <td class="mono">${esc(fmtTime(r.postedAt))}</td>
-<td>${esc(r.text)}${media ? `<div class="sub" style="margin:4px 0 0">${media} media attached</div>` : ''}</td>
+<td>${esc(r.text)}${r.aiSummary ? `<div class="sub" style="margin:4px 0 0">${esc(r.aiSummary)}</div>` : ''}${media ? `<div class="sub" style="margin:4px 0 0">${media} media attached</div>` : ''}</td>
 <td><a href="${esc(r.sourceUrl)}" rel="noopener noreferrer" target="_blank">Original post</a></td>
 <td><span class="pill">${esc(r.status)}</span></td>
 <td>${esc(r.category ?? 'Pending classification')}</td>
@@ -321,7 +321,7 @@ export function newsPage(rows: NewsRow[], email: string, monitor: { lastStatus: 
   <dt>Last monitor run</dt><dd>${esc(monitor.lastStatus ?? 'No runs yet')}</dd>
   <dt>Cursor (last processed post ID)</dt><dd class="mono">${esc(monitor.cursor ?? '—')}</dd>
 </div>
-<table><thead><tr><th>Posted</th><th>Post</th><th>Source</th><th>Status</th><th>Category</th><th>Importance</th><th>Error</th></tr></thead>
+<table><thead><tr><th>Posted</th><th>Post</th><th>Source</th><th>Status</th><th>Category</th><th>Importance</th><th>Notes</th></tr></thead>
 <tbody>${body || '<tr><td colspan="7">No posts stored yet. The monitor runs every five minutes.</td></tr>'}</tbody></table>`,
   });
 }

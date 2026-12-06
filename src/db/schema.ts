@@ -54,6 +54,8 @@ export const news = sqliteTable(
     category: text('category', { enum: NEWS_CATEGORIES }),
     importanceScore: real('importance_score'),
     aiSummary: text('ai_summary'),
+    extractedJson: text('extracted_json'),
+    aiModel: text('ai_model'),
     status: text('status', { enum: NEWS_STATUSES }).notNull().default('DISCOVERED'),
     errorMessage: text('error_message'),
     createdAt: integer('created_at').notNull(),
