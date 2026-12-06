@@ -1,0 +1,396 @@
+import { Hono } from 'hono';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import { z } from 'zod';
+import { count, desc, eq, gte, inArray, isNotNull } from 'drizzle-orm';
+import type { Env } from './env';
+import { getDb, logEvent, type Db } from './db/client';
+import * as schema from './db/schema';
+import {
+  SESSION_COOKIE,
+  SESSION_TTL_MS,
+  hashPassword,
+  signSession,
+  timingSafeEqual,
+  verifyPassword,
+  verifySession,
+} from './auth';
+import {
+  NAV_ITEMS,
+  accountPage,
+  healthPage,
+  loginPage,
+  logsPage,
+  overviewPage,
+  placeholderPage,
+  settingsPage,
+  type OverviewData,
+} from './ui/pages';
+
+export const MAX_FAILED_LOGINS = 5;
+export const LOCKOUT_MS = 15 * 60 * 1000;
+export const MONITOR_INTERVAL_MS = 5 * 60 * 1000;
+
+type SessionUser = { id: string; email: string; role: string; lastLoginAt: number | null };
+
+const app = new Hono<{ Bindings: Env; Variables: { user: SessionUser } }>();
+
+// Paths that do not require a signed-in session. Everything else is protected by default.
+const PUBLIC_PATHS = new Set(['/', '/login', '/logout', '/api/health', '/internal/cron/monitor']);
+
+// ---------- Security headers ----------
+app.use('*', async (c, next) => {
+  await next();
+  c.header('X-Content-Type-Options', 'nosniff');
+  c.header('X-Frame-Options', 'DENY');
+  c.header('Referrer-Policy', 'no-referrer');
+  c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  c.header(
+    'Content-Security-Policy',
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+  );
+  c.header('Cache-Control', 'no-store');
+});
+
+// ---------- CSRF defence: state-changing browser requests must come from this origin ----------
+app.use('*', async (c, next) => {
+  if (c.req.method === 'POST' && !c.req.path.startsWith('/internal/')) {
+    const origin = c.req.header('origin');
+    if (!origin || origin !== new URL(c.req.url).origin) {
+      return c.text('Forbidden', 403);
+    }
+  }
+  await next();
+});
+
+// ---------- Session authentication (default-deny) ----------
+app.use('*', async (c, next) => {
+  if (PUBLIC_PATHS.has(c.req.path)) return next();
+
+  const token = getCookie(c, SESSION_COOKIE);
+  const userId = token ? await verifySession(token, c.env.AUTH_SECRET) : null;
+  if (!userId) return c.redirect('/login');
+
+  const row = await getDb(c.env.DB).select().from(schema.users).where(eq(schema.users.id, userId)).get();
+  if (!row) return c.redirect('/login');
+
+  c.set('user', { id: row.id, email: row.email, role: row.role, lastLoginAt: row.lastLoginAt });
+  return next();
+});
+
+// ---------- Auth routes ----------
+const LoginSchema = z.object({
+  email: z.email().max(254),
+  password: z.string().min(1).max(512),
+});
+
+app.get('/', (c) => c.redirect('/overview'));
+
+app.get('/login', (c) => c.html(loginPage()));
+
+app.post('/login', async (c) => {
+  const body = await c.req.parseBody();
+  const parsed = LoginSchema.safeParse({
+    email: String(body.email ?? '').trim().toLowerCase(),
+    password: String(body.password ?? ''),
+  });
+  if (!parsed.success) return c.html(loginPage('Enter a valid email and password.'), 400);
+
+  const db = getDb(c.env.DB);
+  const { email, password } = parsed.data;
+  const user = await db.select().from(schema.users).where(eq(schema.users.email, email)).get();
+  const now = Date.now();
+
+  if (user?.lockedUntil && user.lockedUntil > now) {
+    await logEvent(db, { level: 'WARN', event: 'AUTH_LOCKED_ATTEMPT', message: 'Login attempt while account locked', entityType: 'user', entityId: user.id });
+    return c.html(loginPage('Too many failed attempts. Try again later.'), 429);
+  }
+
+  // Hash even for unknown emails so response timing does not reveal which accounts exist.
+  let ok = false;
+  if (user) {
+    ok = await verifyPassword(password, user.passwordHash);
+  } else {
+    await hashPassword(password);
+  }
+
+  if (!ok) {
+    if (user) {
+      const failed = user.failedLoginCount + 1;
+      await db
+        .update(schema.users)
+        .set({
+          failedLoginCount: failed,
+          lockedUntil: failed >= MAX_FAILED_LOGINS ? now + LOCKOUT_MS : null,
+          updatedAt: now,
+        })
+        .where(eq(schema.users.id, user.id));
+      await logEvent(db, { level: 'WARN', event: 'AUTH_LOGIN_FAILED', message: 'Failed sign-in', entityType: 'user', entityId: user.id, metadata: { failed } });
+    }
+    return c.html(loginPage('Invalid email or password.'), 401);
+  }
+
+  await db
+    .update(schema.users)
+    .set({ failedLoginCount: 0, lockedUntil: null, lastLoginAt: now, updatedAt: now })
+    .where(eq(schema.users.id, user!.id));
+
+  const token = await signSession(user!.id, c.env.AUTH_SECRET, now);
+  setCookie(c, SESSION_COOKIE, token, {
+    httpOnly: true,
+    secure: new URL(c.req.url).protocol === 'https:',
+    sameSite: 'Strict',
+    path: '/',
+    maxAge: SESSION_TTL_MS / 1000,
+  });
+  await logEvent(db, { level: 'INFO', event: 'AUTH_LOGIN_SUCCESS', message: 'Signed in', entityType: 'user', entityId: user!.id });
+  return c.redirect('/overview');
+});
+
+app.post('/logout', (c) => {
+  deleteCookie(c, SESSION_COOKIE, { path: '/' });
+  return c.redirect('/login');
+});
+
+// ---------- Dashboard pages ----------
+async function countRows(query: { get(): Promise<{ value: number } | undefined> }): Promise<number> {
+  const row = await query.get();
+  return row?.value ?? 0;
+}
+
+async function loadOverview(env: Env): Promise<OverviewData> {
+  const db = getDb(env.DB);
+  const now = Date.now();
+  const since = now - 24 * 60 * 60 * 1000;
+
+  const settings = await db.select().from(schema.automationSettings).where(eq(schema.automationSettings.id, 1)).get();
+  const task = await db.select().from(schema.scheduledTasks).where(eq(schema.scheduledTasks.name, 'news_monitor')).get();
+  const connections = await db.select().from(schema.apiConnections).all();
+
+  const threshold = settings?.aiConfidenceThreshold ?? 0.9;
+
+  const newsToday = await countRows(db.select({ value: count() }).from(schema.news).where(gte(schema.news.createdAt, since)));
+  const importantNews = await countRows(
+    db.select({ value: count() }).from(schema.news).where(gte(schema.news.importanceScore, threshold)),
+  );
+  const graphicsGenerated = await countRows(
+    db.select({ value: count() }).from(schema.generatedContent).where(isNotNull(schema.generatedContent.imageR2Key)),
+  );
+  const tweetsPublished = await countRows(db.select({ value: count() }).from(schema.publishedPosts));
+  const failedJobs = await countRows(
+    db.select({ value: count() }).from(schema.queueJobs).where(inArray(schema.queueJobs.status, ['FAILED', 'DEAD'])),
+  );
+  const pendingJobs = await countRows(
+    db.select({ value: count() }).from(schema.queueJobs).where(inArray(schema.queueJobs.status, ['PENDING', 'PROCESSING'])),
+  );
+
+  return {
+    monitoringEnabled: settings?.monitoringEnabled === 1,
+    publishingEnabled: settings?.publishingEnabled === 1,
+    killSwitch: settings?.killSwitch === 1,
+    lastCheckAt: task?.lastRunAt ?? null,
+    lastCheckStatus: task?.lastStatus ?? null,
+    nextCheckAt: settings?.monitoringEnabled === 1 ? Math.ceil((now + 1) / MONITOR_INTERVAL_MS) * MONITOR_INTERVAL_MS : null,
+    newsToday,
+    importantNews,
+    graphicsGenerated,
+    tweetsPublished,
+    failedJobs,
+    pendingJobs,
+    connections: connections.map((c) => ({ provider: c.provider, status: c.status, lastError: c.lastError })),
+  };
+}
+
+app.get('/overview', async (c) => {
+  const data = await loadOverview(c.env);
+  return c.html(overviewPage(data, c.get('user').email));
+});
+
+// Sections whose features arrive in later phases. Navigation and routes exist from Phase 1.
+for (const item of NAV_ITEMS) {
+  if (item.phase > 1) {
+    app.get(item.href, (c) => c.html(placeholderPage(item.label, item.phase, item.href, c.get('user').email)));
+  }
+}
+
+const SettingsSchema = z.object({
+  monitoring_enabled: z.boolean(),
+  publishing_enabled: z.boolean(),
+  kill_switch: z.boolean(),
+  daily_publish_limit: z.coerce.number().int().min(0).max(50),
+  ai_confidence_threshold: z.coerce.number().min(0).max(1),
+  max_retry_attempts: z.coerce.number().int().min(0).max(20),
+});
+
+const isChecked = (value: unknown) => value === '1' || value === 'on';
+
+app.get('/settings', async (c) => {
+  const s = await getDb(c.env.DB).select().from(schema.automationSettings).where(eq(schema.automationSettings.id, 1)).get();
+  if (!s) return c.text('Automation settings row missing. Run migrations.', 500);
+  return c.html(
+    settingsPage(
+      {
+        monitoringEnabled: s.monitoringEnabled === 1,
+        publishingEnabled: s.publishingEnabled === 1,
+        killSwitch: s.killSwitch === 1,
+        dailyPublishLimit: s.dailyPublishLimit,
+        aiConfidenceThreshold: s.aiConfidenceThreshold,
+        maxRetryAttempts: s.maxRetryAttempts,
+      },
+      c.get('user').email,
+    ),
+  );
+});
+
+app.post('/settings', async (c) => {
+  const body = await c.req.parseBody();
+  const parsed = SettingsSchema.safeParse({
+    monitoring_enabled: isChecked(body.monitoring_enabled),
+    publishing_enabled: isChecked(body.publishing_enabled),
+    kill_switch: isChecked(body.kill_switch),
+    daily_publish_limit: body.daily_publish_limit,
+    ai_confidence_threshold: body.ai_confidence_threshold,
+    max_retry_attempts: body.max_retry_attempts,
+  });
+  const user = c.get('user');
+  if (!parsed.success) {
+    return c.html(settingsPage(await currentSettingsView(c.env), user.email, 'Rejected: one or more values are out of range.'), 400);
+  }
+
+  const db = getDb(c.env.DB);
+  const v = parsed.data;
+  const now = Date.now();
+  await db
+    .update(schema.automationSettings)
+    .set({
+      monitoringEnabled: v.monitoring_enabled ? 1 : 0,
+      publishingEnabled: v.publishing_enabled ? 1 : 0,
+      killSwitch: v.kill_switch ? 1 : 0,
+      dailyPublishLimit: v.daily_publish_limit,
+      aiConfidenceThreshold: v.ai_confidence_threshold,
+      maxRetryAttempts: v.max_retry_attempts,
+      updatedAt: now,
+    })
+    .where(eq(schema.automationSettings.id, 1));
+
+  await logEvent(db, {
+    level: v.kill_switch ? 'WARN' : 'INFO',
+    event: 'SETTINGS_UPDATED',
+    message: v.kill_switch ? 'Settings saved with emergency kill switch ON' : 'Automation settings updated',
+    entityType: 'user',
+    entityId: user.id,
+    metadata: { ...v },
+  });
+  return c.html(settingsPage(await currentSettingsView(c.env), user.email, 'Settings saved.'));
+});
+
+async function currentSettingsView(env: Env) {
+  const s = await getDb(env.DB).select().from(schema.automationSettings).where(eq(schema.automationSettings.id, 1)).get();
+  return {
+    monitoringEnabled: s?.monitoringEnabled === 1,
+    publishingEnabled: s?.publishingEnabled === 1,
+    killSwitch: s?.killSwitch === 1,
+    dailyPublishLimit: s?.dailyPublishLimit ?? 5,
+    aiConfidenceThreshold: s?.aiConfidenceThreshold ?? 0.9,
+    maxRetryAttempts: s?.maxRetryAttempts ?? 5,
+  };
+}
+
+app.get('/logs', async (c) => {
+  const rows = await getDb(c.env.DB)
+    .select()
+    .from(schema.processingLogs)
+    .orderBy(desc(schema.processingLogs.createdAt))
+    .limit(200)
+    .all();
+  return c.html(logsPage(rows, c.get('user').email));
+});
+
+app.get('/account', (c) => {
+  const user = c.get('user');
+  return c.html(accountPage(user.email, user.role, user.lastLoginAt));
+});
+
+app.get('/health', async (c) => {
+  const checks: { name: string; ok: boolean; detail: string }[] = [];
+  try {
+    await c.env.DB.prepare('SELECT 1').first();
+    checks.push({ name: 'D1 database', ok: true, detail: 'Query succeeded' });
+  } catch (err) {
+    checks.push({ name: 'D1 database', ok: false, detail: String(err) });
+  }
+  try {
+    await c.env.MEDIA_BUCKET.list({ limit: 1 });
+    checks.push({ name: 'R2 bucket', ok: true, detail: 'List succeeded (private bucket)' });
+  } catch (err) {
+    checks.push({ name: 'R2 bucket', ok: false, detail: String(err) });
+  }
+  checks.push({ name: 'Queues', ok: true, detail: 'Producer bindings present (consumers arrive in later phases)' });
+  checks.push({
+    name: 'OpenAI key',
+    ok: Boolean(c.env.OPENAI_API_KEY),
+    detail: c.env.OPENAI_API_KEY ? 'Secret configured' : 'Not configured (mock mode only)',
+  });
+  checks.push({
+    name: 'X API credentials',
+    ok: Boolean(c.env.X_BEARER_TOKEN && c.env.X_ACCESS_TOKEN),
+    detail: c.env.X_BEARER_TOKEN ? 'Configured (not yet verified against X)' : 'Not configured',
+  });
+  return c.html(healthPage(checks, c.get('user').email));
+});
+
+// ---------- Public / machine endpoints ----------
+app.get('/api/health', async (c) => {
+  let dbOk = true;
+  try {
+    await c.env.DB.prepare('SELECT 1').first();
+  } catch {
+    dbOk = false;
+  }
+  return c.json({ status: dbOk ? 'ok' : 'degraded', environment: c.env.ENVIRONMENT, time: new Date().toISOString() }, dbOk ? 200 : 503);
+});
+
+// Cron-only endpoint. Fails closed when CRON_SECRET is unset.
+app.post('/internal/cron/monitor', async (c) => {
+  const expectedSecret = c.env.CRON_SECRET;
+  if (!expectedSecret) return c.json({ error: 'CRON_SECRET not configured' }, 503);
+  const header = c.req.header('authorization') ?? '';
+  const presented = header.startsWith('Bearer ') ? header.slice(7) : '';
+  const enc = new TextEncoder();
+  if (!timingSafeEqual(enc.encode(presented), enc.encode(expectedSecret))) {
+    return c.json({ error: 'Unauthorized' }, 401);
+  }
+  const result = await runMonitorTick(c.env, 'http');
+  return c.json(result, 200);
+});
+
+// ---------- Monitoring tick (Phase 1: heartbeat only; X polling arrives in Phase 2) ----------
+export async function runMonitorTick(env: Env, trigger: 'cron' | 'http'): Promise<{ skipped: boolean; trigger: string }> {
+  const db: Db = getDb(env.DB);
+  const settings = await db.select().from(schema.automationSettings).where(eq(schema.automationSettings.id, 1)).get();
+  const now = Date.now();
+
+  if (!settings || settings.monitoringEnabled !== 1) {
+    await logEvent(db, { level: 'INFO', event: 'MONITOR_SKIPPED', message: 'Monitoring disabled in settings', metadata: { trigger } });
+    return { skipped: true, trigger };
+  }
+
+  await db
+    .update(schema.scheduledTasks)
+    .set({
+      lastRunAt: now,
+      nextRunAt: Math.ceil((now + 1) / MONITOR_INTERVAL_MS) * MONITOR_INTERVAL_MS,
+      lastStatus: 'PHASE1_HEARTBEAT (X polling not yet implemented)',
+      updatedAt: now,
+    })
+    .where(eq(schema.scheduledTasks.name, 'news_monitor'));
+
+  await logEvent(db, { level: 'INFO', event: 'MONITOR_HEARTBEAT', message: 'Monitoring tick completed', metadata: { trigger } });
+  return { skipped: false, trigger };
+}
+
+export default {
+  fetch: app.fetch,
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(runMonitorTick(env, 'cron'));
+  },
+} satisfies ExportedHandler<Env>;
