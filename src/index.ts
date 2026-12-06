@@ -26,9 +26,9 @@ import {
   type OverviewData,
 } from './ui/pages';
 
-export const MAX_FAILED_LOGINS = 5;
-export const LOCKOUT_MS = 15 * 60 * 1000;
-export const MONITOR_INTERVAL_MS = 5 * 60 * 1000;
+const MAX_FAILED_LOGINS = 5;
+const LOCKOUT_MS = 15 * 60 * 1000;
+const MONITOR_INTERVAL_MS = 5 * 60 * 1000;
 
 type SessionUser = { id: string; email: string; role: string; lastLoginAt: number | null };
 
@@ -364,7 +364,7 @@ app.post('/internal/cron/monitor', async (c) => {
 });
 
 // ---------- Monitoring tick (Phase 1: heartbeat only; X polling arrives in Phase 2) ----------
-export async function runMonitorTick(env: Env, trigger: 'cron' | 'http'): Promise<{ skipped: boolean; trigger: string }> {
+async function runMonitorTick(env: Env, trigger: 'cron' | 'http'): Promise<{ skipped: boolean; trigger: string }> {
   const db: Db = getDb(env.DB);
   const settings = await db.select().from(schema.automationSettings).where(eq(schema.automationSettings.id, 1)).get();
   const now = Date.now();
