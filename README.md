@@ -9,21 +9,23 @@ Automated Real Madrid news intelligence and X publishing platform, built to run 
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Project init, Cloudflare config, D1 schema + migrations, authentication, admin dashboard shell, health, audit logs | **Done** |
-| 2 | X API connection, official account identification, news monitoring, duplicate detection, news feed | Not started |
+| 2 | X API connection (OAuth 1.0a + bearer), official account verification by ID, news monitoring, duplicate detection, news feed, mock X mode | **Done (live X path untested against the real API)** |
 | 3 | AI classification (Zod-validated), importance filter, caption generation | Not started |
 | 4 | Player database, graphic templates, image generation, R2 integration | Not started |
 | 5 | X media upload, automatic publishing, publishing history, retry handling | Not started |
 | 6 | Cron automation, queue consumers, security hardening, test suite, production deploy | Not started |
 
+Phase 2 adds: an X client with live and mock modes, a monitor that stores new posts from the official account by numeric ID, a replay-safe cursor, duplicate detection on the unique `x_post_id`, a News Feed page, and an API Connections page with a verify action.
+
 What works today: sign-in with password hashing and account lockout, protected dashboard routes (default-deny), CSRF origin checks, secure session cookies, the Overview / Automation Settings / Activity Logs / Health / Account pages, the global kill switch, a five-minute cron heartbeat, a cron-authenticated HTTP endpoint, and a fully migrated D1 schema.
 
-What does **not** exist yet: any call to X or OpenAI, news ingestion, classification, graphics, and publishing. Those sections show "Phase N" placeholders on purpose. The app will not post anything to X until those phases are built and explicitly enabled.
+What does **not** exist yet: AI classification, importance scoring, graphics, and publishing. The live X path has not been exercised against api.x.com in this build (no credentials were available); mock mode is what has been run end to end. Those sections show "Phase N" placeholders on purpose. The app will not post anything to X until those phases are built and explicitly enabled.
 
 ### Deviations from the master prompt (Phase 1)
 
 - **Dashboard rendering.** The prompt asks for Next.js or a React app with shadcn/ui. Phase 1 uses server-rendered HTML with inline CSS, served from the Worker. That keeps the admin surface small, avoids a client bundle, and keeps secrets off the client. A React frontend can replace `src/ui/pages.ts` in a later phase without changing the API.
 - **Drizzle.** `src/db/schema.ts` gives typed queries. The migrations in `migrations/` are hand-written SQL, and Wrangler applies them. Keep the two in sync whenever the schema changes.
-- **Mock modes.** Mock X and mock OpenAI clients are part of Phase 2 and 3. None exist yet.
+- **Mock modes.** Mock X exists (`X_MODE=mock`, the default in `wrangler.jsonc`). Its fixtures are labelled `[MOCK FIXTURE]` and are never presented as news. A mock OpenAI client arrives in Phase 3.
 
 ## Architecture (target)
 
@@ -149,6 +151,33 @@ The first should return `{"status":"ok",...}`. The second should return `{"skipp
 - Reading the official account uses an app-level bearer token and the numeric account ID (`REAL_MADRID_ACCOUNT_ID`), not the username.
 - X API access is paid and tiered. Check the current tier, rate limits and pricing at developer.x.com before enabling Phase 2. Do not assume a free tier can read timelines or post media.
 - The app will never scrape X or use browser automation.
+
+## Phase 2: X monitoring
+
+**Mock mode (default, no X calls):** `X_MODE=mock` in `wrangler.jsonc`. The monitor reads two labelled fixtures.
+
+**Live mode:** set `X_MODE=live` and provide `X_BEARER_TOKEN` (reads the official timeline) and the four OAuth 1.0a secrets (owner context, `/users/me`). Set `REAL_MADRID_ACCOUNT_ID` to the official account's numeric ID. Do not use the username.
+
+How the monitor behaves:
+
+- Calls `GET /2/users/:id/tweets` with `since_id` set to the stored cursor. Retweets and replies are excluded.
+- Each new post is inserted with `ON CONFLICT (x_post_id) DO NOTHING`. Duplicates are logged and skipped.
+- The cursor only moves forward, and only if every post in the batch was stored. A failed post is retried on the next tick.
+- HTTP 429 sets `rate_limited_until` from `x-rate-limit-reset`, and monitoring pauses until then.
+- Auth and config errors mark the connection `ERROR` and are logged. The monitor does not retry them in a loop.
+
+Verify the connections with **API Connections → Verify X connection** (or check `wrangler tail` for `X_VERIFIED`).
+
+Local end-to-end check in mock mode:
+
+```bash
+npm run db:migrate:local
+npm run dev
+curl -X POST -H "Authorization: Bearer $CRON_SECRET" http://localhost:8787/internal/cron/monitor
+# first call: discovered 2; second call: fetched 0
+```
+
+X access is paid and tiered. Confirm your tier can read the timeline before enabling `live`.
 
 ## Production security checklist
 

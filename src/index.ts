@@ -3,6 +3,9 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { count, desc, eq, gte, inArray, isNotNull } from 'drizzle-orm';
 import type { Env } from './env';
+import { runMonitorTick } from './monitor/monitor';
+import { createXClient } from './x/client';
+import { XApiError } from './x/types';
 import { getDb, logEvent, type Db } from './db/client';
 import * as schema from './db/schema';
 import {
@@ -22,6 +25,8 @@ import {
   logsPage,
   overviewPage,
   placeholderPage,
+  newsPage,
+  connectionsPage,
   settingsPage,
   type OverviewData,
 } from './ui/pages';
@@ -295,6 +300,74 @@ async function currentSettingsView(env: Env) {
   };
 }
 
+app.get('/news', async (c) => {
+  const db = getDb(c.env.DB);
+  const rows = await db.select().from(schema.news).orderBy(desc(schema.news.postedAt)).limit(100).all();
+  const task = await db.select().from(schema.scheduledTasks).where(eq(schema.scheduledTasks.name, 'news_monitor')).get();
+  return c.html(
+    newsPage(rows, c.get('user').email, { lastStatus: task?.lastStatus ?? null, cursor: task?.cursor ?? null }),
+  );
+});
+
+async function connectionsView(env: Env, email: string, message?: string) {
+  const db = getDb(env.DB);
+  const rows = await db.select().from(schema.apiConnections).all();
+  return connectionsPage(rows, {
+    email,
+    mode: env.X_MODE,
+    monitoredIdConfigured: Boolean(env.REAL_MADRID_ACCOUNT_ID),
+    message,
+  });
+}
+
+app.get('/connections', async (c) => c.html(await connectionsView(c.env, c.get('user').email)));
+
+app.post('/connections/x/verify', async (c) => {
+  const env = c.env;
+  const user = c.get('user');
+  const db = getDb(env.DB);
+  const client = createXClient(env);
+  const now = Date.now();
+  try {
+    const owner = await client.getOwnUser();
+    const monitoredId = env.REAL_MADRID_ACCOUNT_ID;
+    const monitored = monitoredId ? await client.getUser(monitoredId) : null;
+    const status = client.mode === 'mock' ? 'MOCK' : 'CONNECTED';
+    await db
+      .update(schema.apiConnections)
+      .set({
+        status,
+        accountId: owner.id,
+        displayName: `@${owner.username}`,
+        monitoredAccountId: monitored?.id ?? null,
+        monitoredDisplayName: monitored ? `@${monitored.username}` : null,
+        lastCheckedAt: now,
+        lastError: monitored ? null : 'REAL_MADRID_ACCOUNT_ID is not set',
+        rateLimitedUntil: null,
+        updatedAt: now,
+      })
+      .where(eq(schema.apiConnections.provider, 'x'));
+    await logEvent(db, {
+      level: 'INFO',
+      event: 'X_VERIFIED',
+      message: `X connection verified (${client.mode})`,
+      entityType: 'user',
+      entityId: user.id,
+      metadata: { owner: owner.username, monitored: monitored?.username ?? null },
+    });
+    return c.html(await connectionsView(env, user.email, 'X connection verified.'));
+  } catch (err) {
+    if (!(err instanceof XApiError)) throw err;
+    const status = err.kind === 'RATE_LIMITED' ? 'RATE_LIMITED' : err.kind === 'CONFIG' ? 'NOT_CONNECTED' : 'ERROR';
+    await db
+      .update(schema.apiConnections)
+      .set({ status, lastError: err.message, lastCheckedAt: now, updatedAt: now })
+      .where(eq(schema.apiConnections.provider, 'x'));
+    await logEvent(db, { level: 'ERROR', event: 'X_VERIFY_FAILED', message: err.message, metadata: { kind: err.kind } });
+    return c.html(await connectionsView(env, user.email, `Verification failed: ${err.message}`), 502);
+  }
+});
+
 app.get('/logs', async (c) => {
   const rows = await getDb(c.env.DB)
     .select()
@@ -362,31 +435,6 @@ app.post('/internal/cron/monitor', async (c) => {
   const result = await runMonitorTick(c.env, 'http');
   return c.json(result, 200);
 });
-
-// ---------- Monitoring tick (Phase 1: heartbeat only; X polling arrives in Phase 2) ----------
-async function runMonitorTick(env: Env, trigger: 'cron' | 'http'): Promise<{ skipped: boolean; trigger: string }> {
-  const db: Db = getDb(env.DB);
-  const settings = await db.select().from(schema.automationSettings).where(eq(schema.automationSettings.id, 1)).get();
-  const now = Date.now();
-
-  if (!settings || settings.monitoringEnabled !== 1) {
-    await logEvent(db, { level: 'INFO', event: 'MONITOR_SKIPPED', message: 'Monitoring disabled in settings', metadata: { trigger } });
-    return { skipped: true, trigger };
-  }
-
-  await db
-    .update(schema.scheduledTasks)
-    .set({
-      lastRunAt: now,
-      nextRunAt: Math.ceil((now + 1) / MONITOR_INTERVAL_MS) * MONITOR_INTERVAL_MS,
-      lastStatus: 'PHASE1_HEARTBEAT (X polling not yet implemented)',
-      updatedAt: now,
-    })
-    .where(eq(schema.scheduledTasks.name, 'news_monitor'));
-
-  await logEvent(db, { level: 'INFO', event: 'MONITOR_HEARTBEAT', message: 'Monitoring tick completed', metadata: { trigger } });
-  return { skipped: false, trigger };
-}
 
 export default {
   fetch: app.fetch,

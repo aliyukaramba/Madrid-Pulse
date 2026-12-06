@@ -3,13 +3,13 @@
 
 export const NAV_ITEMS = [
   { href: '/overview', label: 'Overview', phase: 1 },
-  { href: '/news', label: 'Live News Feed', phase: 2 },
+  { href: '/news', label: 'Live News Feed', phase: 1 },
   { href: '/content', label: 'AI Content Studio', phase: 3 },
   { href: '/graphics', label: 'Graphics Library', phase: 4 },
   { href: '/published', label: 'Published Posts', phase: 5 },
   { href: '/players', label: 'Player Database', phase: 4 },
   { href: '/settings', label: 'Automation Settings', phase: 1 },
-  { href: '/connections', label: 'API Connections', phase: 2 },
+  { href: '/connections', label: 'API Connections', phase: 1 },
   { href: '/logs', label: 'Activity Logs', phase: 1 },
   { href: '/account', label: 'Account Settings', phase: 1 },
 ] as const;
@@ -279,5 +279,94 @@ export function healthPage(checks: { name: string; ok: boolean; detail: string }
     email,
     body: `<h1>System Health</h1><p class="sub">Live checks run on each request.</p>
 <table><thead><tr><th>Check</th><th>Status</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table>`,
+  });
+}
+
+export interface NewsRow {
+  id: string;
+  xPostId: string;
+  text: string;
+  sourceUrl: string;
+  postedAt: number;
+  mediaJson: string | null;
+  status: string;
+  category: string | null;
+  importanceScore: number | null;
+  aiSummary: string | null;
+  errorMessage: string | null;
+}
+
+export function newsPage(rows: NewsRow[], email: string, monitor: { lastStatus: string | null; cursor: string | null }): string {
+  const body = rows
+    .map((r) => {
+      const media = r.mediaJson ? (JSON.parse(r.mediaJson) as unknown[]).length : 0;
+      return `<tr>
+<td class="mono">${esc(fmtTime(r.postedAt))}</td>
+<td>${esc(r.text)}${media ? `<div class="sub" style="margin:4px 0 0">${media} media attached</div>` : ''}</td>
+<td><a href="${esc(r.sourceUrl)}" rel="noopener noreferrer" target="_blank">Original post</a></td>
+<td><span class="pill">${esc(r.status)}</span></td>
+<td>${esc(r.category ?? 'Pending classification')}</td>
+<td>${r.importanceScore === null ? '—' : esc(r.importanceScore.toFixed(2))}</td>
+<td>${esc(r.errorMessage ?? '—')}</td>
+</tr>`;
+    })
+    .join('');
+  return layout({
+    title: 'Live News Feed',
+    active: '/news',
+    email,
+    body: `<h1>Live News Feed</h1>
+<p class="sub">Posts from the monitored official account, newest first. Classification and importance scoring arrive in Phase 3.</p>
+<div class="card kv" style="margin-bottom:18px">
+  <dt>Last monitor run</dt><dd>${esc(monitor.lastStatus ?? 'No runs yet')}</dd>
+  <dt>Cursor (last processed post ID)</dt><dd class="mono">${esc(monitor.cursor ?? '—')}</dd>
+</div>
+<table><thead><tr><th>Posted</th><th>Post</th><th>Source</th><th>Status</th><th>Category</th><th>Importance</th><th>Error</th></tr></thead>
+<tbody>${body || '<tr><td colspan="7">No posts stored yet. The monitor runs every five minutes.</td></tr>'}</tbody></table>`,
+  });
+}
+
+export interface ConnectionRow {
+  provider: string;
+  status: string;
+  accountId: string | null;
+  displayName: string | null;
+  monitoredAccountId: string | null;
+  monitoredDisplayName: string | null;
+  lastCheckedAt: number | null;
+  lastError: string | null;
+  rateLimitedUntil: number | null;
+}
+
+export function connectionsPage(
+  rows: ConnectionRow[],
+  opts: { email: string; mode: string; monitoredIdConfigured: boolean; message?: string },
+): string {
+  const table = rows
+    .map(
+      (c) => `<tr>
+<td>${esc(c.provider)}</td>
+<td><span class="pill ${statusClass(c.status)}">${esc(c.status)}</span></td>
+<td class="mono">${esc(c.accountId ?? '—')}<div>${esc(c.displayName ?? '')}</div></td>
+<td class="mono">${esc(c.monitoredAccountId ?? '—')}<div>${esc(c.monitoredDisplayName ?? '')}</div></td>
+<td>${esc(fmtTime(c.lastCheckedAt))}</td>
+<td>${esc(c.lastError ?? '—')}${c.rateLimitedUntil ? `<div class="warn">Paused until ${esc(fmtTime(c.rateLimitedUntil))}</div>` : ''}</td>
+</tr>`,
+    )
+    .join('');
+  return layout({
+    title: 'API Connections',
+    active: '/connections',
+    email: opts.email,
+    body: `<h1>API Connections</h1>
+<p class="sub">X mode: <strong>${esc(opts.mode)}</strong>${opts.mode === 'mock' ? ' (fixtures only, no calls to X)' : ''}. Credentials are secrets and are never shown here.</p>
+${opts.message ? `<div class="notice">${esc(opts.message)}</div>` : ''}
+${!opts.monitoredIdConfigured ? '<div class="notice error">REAL_MADRID_ACCOUNT_ID is not set. Monitoring cannot run until it is configured.</div>' : ''}
+<table><thead><tr><th>Provider</th><th>Status</th><th>Owner account</th><th>Monitored account</th><th>Last checked</th><th>Last error</th></tr></thead>
+<tbody>${table || '<tr><td colspan="6">No connections recorded.</td></tr>'}</tbody></table>
+<form method="post" action="/connections/x/verify" class="panel card" style="margin-top:20px">
+  <p style="margin:0">Verify the owner account (OAuth 1.0a) and the monitored official account (by ID). Makes one read call per account.</p>
+  <div><button type="submit">Verify X connection</button></div>
+</form>`,
   });
 }

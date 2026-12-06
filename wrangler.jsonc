@@ -36,6 +36,7 @@
   // Non-secret configuration only. Secrets are set with `wrangler secret put` (see README).
   "vars": {
     "ENVIRONMENT": "development",
+    "X_MODE": "mock",
     "R2_PUBLIC_BASE_URL": "",
     "OPENAI_TEXT_MODEL": "",
     "OPENAI_IMAGE_MODEL": "",

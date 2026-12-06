@@ -21,6 +21,8 @@ export interface Env {
 
   // Vars (wrangler.jsonc)
   ENVIRONMENT: string;
+  /** 'mock' serves fixture data with no X calls; 'live' calls the X API. */
+  X_MODE: 'live' | 'mock';
   R2_PUBLIC_BASE_URL: string;
   OPENAI_TEXT_MODEL: string;
   OPENAI_IMAGE_MODEL: string;

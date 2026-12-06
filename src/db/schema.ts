@@ -121,8 +121,11 @@ export const apiConnections = sqliteTable('api_connections', {
   status: text('status', { enum: ['NOT_CONNECTED', 'CONNECTED', 'ERROR', 'RATE_LIMITED', 'MOCK'] })
     .notNull()
     .default('NOT_CONNECTED'),
+  monitoredAccountId: text('monitored_account_id'),
+  monitoredDisplayName: text('monitored_display_name'),
   lastCheckedAt: integer('last_checked_at'),
   lastError: text('last_error'),
+  rateLimitedUntil: integer('rate_limited_until'),
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 });
@@ -170,6 +173,7 @@ export const scheduledTasks = sqliteTable('scheduled_tasks', {
   lastRunAt: integer('last_run_at'),
   nextRunAt: integer('next_run_at'),
   lastStatus: text('last_status'),
+  cursor: text('cursor'),
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 });
