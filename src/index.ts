@@ -62,8 +62,16 @@ app.use('*', async (c, next) => {
 app.use('*', async (c, next) => {
   if (c.req.method === 'POST' && !c.req.path.startsWith('/internal/')) {
     const origin = c.req.header('origin');
-    if (!origin || origin !== new URL(c.req.url).origin) {
-      return c.text('Forbidden', 403);
+    const fetchSite = c.req.header('sec-fetch-site');
+    const ownOrigin = new URL(c.req.url).origin;
+    // Accept when the Origin matches this site, or when the browser itself reports a same-origin request.
+    // Cross-site and missing-origin requests are rejected.
+    const allowed = origin === ownOrigin || fetchSite === 'same-origin';
+    if (!allowed) {
+      return c.text(
+        `Forbidden: sign-in must be sent from ${ownOrigin}. Received Origin: ${origin ?? '(none)'}, Sec-Fetch-Site: ${fetchSite ?? '(none)'}`,
+        403,
+      );
     }
   }
   await next();
