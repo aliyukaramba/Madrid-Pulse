@@ -1,57 +1,82 @@
 {
-  "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "madridpulse-ai",
-  "main": "src/index.ts",
-  "compatibility_date": "2025-09-27",
-  "compatibility_flags": ["nodejs_compat"],
-  "observability": { "enabled": true },
-
-  // Monitoring job: every five minutes (Phase 2 wires the real work into this).
-  "triggers": { "crons": ["*/5 * * * *"] },
-
-  // D1: replace database_id with the value printed by `wrangler d1 create madridpulse-db`.
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "madridpulse-db",
-      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
-      "migrations_dir": "migrations"
-    }
-  ],
-
-  // R2: private by default. Public delivery is served from R2_PUBLIC_BASE_URL (see README).
-  "r2_buckets": [{ "binding": "MEDIA_BUCKET", "bucket_name": "madridpulse-media" }],
-
-  // Queues: one per pipeline stage. Consumers are added in later phases,
-  // each with its own dead-letter queue (madridpulse-dlq).
-  "queues": {
-    "producers": [
-      { "binding": "NEWS_QUEUE", "queue": "madridpulse-news" },
-      { "binding": "AI_QUEUE", "queue": "madridpulse-ai" },
-      { "binding": "GRAPHICS_QUEUE", "queue": "madridpulse-graphics" },
-      { "binding": "PUBLISH_QUEUE", "queue": "madridpulse-publish" }
-    ],
-    "consumers": [
-      {
-        "queue": "madridpulse-ai",
-        "max_batch_size": 5,
-        "max_batch_timeout": 5,
-        "max_retries": 5,
-        "dead_letter_queue": "madridpulse-dlq"
-      }
-    ]
-  },
-
-  // Non-secret configuration only. Secrets are set with `wrangler secret put` (see README).
-  "vars": {
-    "ENVIRONMENT": "development",
-    "X_MODE": "mock",
-    "AI_MODE": "mock",
-    "R2_PUBLIC_BASE_URL": "",
-    "OPENAI_TEXT_MODEL": "",
-    "OPENAI_IMAGE_MODEL": "",
-    "ADMIN_EMAIL": "",
-    "X_ACCOUNT_ID": "",
-    "REAL_MADRID_ACCOUNT_ID": ""
-  }
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "madridpulse-ai",
+	"main": "src/index.ts",
+	"compatibility_date": "2025-09-27",
+	"compatibility_flags": [
+		"nodejs_compat"
+	],
+	"observability": {
+		"enabled": true
+	},
+	// Monitoring job: every five minutes (Phase 2 wires the real work into this).
+	"triggers": {
+		"crons": [
+			"*/5 * * * *"
+		]
+	},
+	// D1: replace database_id with the value printed by `wrangler d1 create madridpulse-db`.
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "madridpulse-db",
+			"database_id": "e2c93fbd-fe9b-4f6e-a0d5-f7ec5f4748ac",
+			"migrations_dir": "migrations"
+		},
+		{
+			"binding": "madridpulse_db",
+			"database_name": "madridpulse-db",
+			"database_id": "e2c93fbd-fe9b-4f6e-a0d5-f7ec5f4748ac"
+		}
+	],
+	// R2: private by default. Public delivery is served from R2_PUBLIC_BASE_URL (see README).
+	"r2_buckets": [
+		{
+			"binding": "MEDIA_BUCKET",
+			"bucket_name": "madridpulse-media"
+		}
+	],
+	// Queues: one per pipeline stage. Consumers are added in later phases,
+	// each with its own dead-letter queue (madridpulse-dlq).
+	"queues": {
+		"producers": [
+			{
+				"binding": "NEWS_QUEUE",
+				"queue": "madridpulse-news"
+			},
+			{
+				"binding": "AI_QUEUE",
+				"queue": "madridpulse-ai"
+			},
+			{
+				"binding": "GRAPHICS_QUEUE",
+				"queue": "madridpulse-graphics"
+			},
+			{
+				"binding": "PUBLISH_QUEUE",
+				"queue": "madridpulse-publish"
+			}
+		],
+		"consumers": [
+			{
+				"queue": "madridpulse-ai",
+				"max_batch_size": 5,
+				"max_batch_timeout": 5,
+				"max_retries": 5,
+				"dead_letter_queue": "madridpulse-dlq"
+			}
+		]
+	},
+	// Non-secret configuration only. Secrets are set with `wrangler secret put` (see README).
+	"vars": {
+		"ENVIRONMENT": "development",
+		"X_MODE": "mock",
+		"AI_MODE": "mock",
+		"R2_PUBLIC_BASE_URL": "",
+		"OPENAI_TEXT_MODEL": "",
+		"OPENAI_IMAGE_MODEL": "",
+		"ADMIN_EMAIL": "",
+		"X_ACCOUNT_ID": "",
+		"REAL_MADRID_ACCOUNT_ID": ""
+	}
 }
