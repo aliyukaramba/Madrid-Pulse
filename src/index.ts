@@ -37,6 +37,7 @@ import {
   settingsPage,
   type OverviewData,
 } from './ui/pages';
+import { THEME_JS } from './ui/script';
 
 const MAX_FAILED_LOGINS = 5;
 const LOCKOUT_MS = 15 * 60 * 1000;
@@ -47,7 +48,7 @@ type SessionUser = { id: string; email: string; role: string; lastLoginAt: numbe
 const app = new Hono<{ Bindings: Env; Variables: { user: SessionUser } }>();
 
 // Paths that do not require a signed-in session. Everything else is protected by default.
-const PUBLIC_PATHS = new Set(['/', '/login', '/logout', '/api/health', '/internal/cron/monitor']);
+const PUBLIC_PATHS = new Set(['/', '/login', '/logout', '/api/health', '/internal/cron/monitor', '/static/theme.js']);
 
 // ---------- Security headers ----------
 app.use('*', async (c, next) => {
@@ -58,7 +59,7 @@ app.use('*', async (c, next) => {
   c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   c.header(
     'Content-Security-Policy',
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   );
   c.header('Cache-Control', 'no-store');
 });
@@ -204,7 +205,31 @@ async function loadOverview(env: Env): Promise<OverviewData> {
     db.select({ value: count() }).from(schema.queueJobs).where(inArray(schema.queueJobs.status, ['PENDING', 'PROCESSING'])),
   );
 
+  // Posts per day for the last seven days, bucketed in Africa/Lagos (UTC+1, no daylight saving).
+  const LAGOS_OFFSET_MS = 60 * 60 * 1000;
+  const weekAgo = now - 7 * 24 * 60 * 60 * 1000;
+  const recent = await db
+    .select({ createdAt: schema.news.createdAt })
+    .from(schema.news)
+    .where(gte(schema.news.createdAt, weekAgo))
+    .all();
+  const perDay = new Map<string, number>();
+  for (const row of recent) {
+    const key = new Date(row.createdAt + LAGOS_OFFSET_MS).toISOString().slice(0, 10);
+    perDay.set(key, (perDay.get(key) ?? 0) + 1);
+  }
+  const newsByDay: { label: string; count: number }[] = [];
+  for (let i = 6; i >= 0; i--) {
+    const shifted = new Date(now - i * 24 * 60 * 60 * 1000 + LAGOS_OFFSET_MS);
+    const key = shifted.toISOString().slice(0, 10);
+    newsByDay.push({
+      label: shifted.toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' }),
+      count: perDay.get(key) ?? 0,
+    });
+  }
+
   return {
+    newsByDay,
     monitoringEnabled: settings?.monitoringEnabled === 1,
     publishingEnabled: settings?.publishingEnabled === 1,
     killSwitch: settings?.killSwitch === 1,
@@ -220,6 +245,11 @@ async function loadOverview(env: Env): Promise<OverviewData> {
     connections: connections.map((c) => ({ provider: c.provider, status: c.status, lastError: c.lastError })),
   };
 }
+
+// Theme switcher script. Same-origin so the CSP can allow it without inline script.
+app.get('/static/theme.js', (c) =>
+  c.body(THEME_JS, 200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }),
+);
 
 app.get('/overview', async (c) => {
   const data = await loadOverview(c.env);
