@@ -5,6 +5,9 @@ import { count, desc, eq, gte, inArray, isNotNull } from 'drizzle-orm';
 import type { Env } from './env';
 import { runMonitorTick } from './monitor/monitor';
 import { classifyNews } from './ai/classify';
+import { renderContent } from './graphics/job';
+import { templateForCategory } from './graphics/templates';
+import { createPlayer, updatePlayer, setPlayerActive, attachPhoto, parsePlayerForm, PhotoError } from './players/repo';
 import { AIError } from './ai/types';
 import { createXClient } from './x/client';
 import { XApiError } from './x/types';
@@ -27,6 +30,8 @@ import {
   logsPage,
   overviewPage,
   placeholderPage,
+  playersPage,
+  graphicsPage,
   newsPage,
   connectionsPage,
   settingsPage,
@@ -379,6 +384,148 @@ app.post('/connections/x/verify', async (c) => {
   }
 });
 
+// ---------- Player database (Phase 4) ----------
+app.get('/players', async (c) => {
+  const rows = await getDb(c.env.DB).select().from(schema.players).orderBy(schema.players.fullName).all();
+  return c.html(playersPage(rows, c.get('user').email, c.req.query('msg') ?? undefined));
+});
+
+app.post('/players', async (c) => {
+  const db = getDb(c.env.DB);
+  const user = c.get('user');
+  const body = await c.req.parseBody();
+  let input;
+  try {
+    input = parsePlayerForm(body);
+  } catch {
+    return c.redirect('/players?msg=' + encodeURIComponent('Check the name, shirt number (1–99) and source.'));
+  }
+  const id = await createPlayer(db, input);
+  await logEvent(db, { level: 'INFO', event: 'PLAYER_CREATED', message: `Player added: ${input.fullName}`, entityType: 'player', entityId: id, metadata: { by: user.id } });
+  return c.redirect('/players');
+});
+
+app.post('/players/:id', async (c) => {
+  const db = getDb(c.env.DB);
+  const id = c.req.param('id');
+  const body = await c.req.parseBody();
+  let input;
+  try {
+    input = parsePlayerForm(body);
+  } catch {
+    return c.redirect('/players?msg=' + encodeURIComponent('Check the name, shirt number (1–99) and source.'));
+  }
+  await updatePlayer(db, id, input);
+  await logEvent(db, { level: 'INFO', event: 'PLAYER_UPDATED', message: `Player updated: ${input.fullName}`, entityType: 'player', entityId: id, metadata: { by: c.get('user').id } });
+  return c.redirect('/players');
+});
+
+app.post('/players/:id/active', async (c) => {
+  const db = getDb(c.env.DB);
+  const id = c.req.param('id');
+  const body = await c.req.parseBody();
+  const active = String(body.active) === '1';
+  await setPlayerActive(db, id, active);
+  await logEvent(db, { level: 'INFO', event: 'PLAYER_ACTIVE_CHANGED', message: active ? 'Player reactivated' : 'Player deactivated', entityType: 'player', entityId: id, metadata: { by: c.get('user').id } });
+  return c.redirect('/players');
+});
+
+app.post('/players/:id/photo', async (c) => {
+  const db = getDb(c.env.DB);
+  const id = c.req.param('id');
+  const body = await c.req.parseBody();
+  const file = body.photo;
+  if (!(file instanceof File)) return c.redirect('/players?msg=' + encodeURIComponent('Choose an image file.'));
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    await attachPhoto(c.env, db, id, bytes, body.rights === '1');
+    await logEvent(db, { level: 'INFO', event: 'PLAYER_PHOTO_UPLOADED', message: 'Authorised photo stored', entityType: 'player', entityId: id, metadata: { by: c.get('user').id } });
+    return c.redirect('/players');
+  } catch (err) {
+    if (err instanceof PhotoError) return c.redirect('/players?msg=' + encodeURIComponent(err.message));
+    throw err;
+  }
+});
+
+// Private photo preview for signed-in administrators only.
+app.get('/media/players/:id', async (c) => {
+  const row = await getDb(c.env.DB).select().from(schema.players).where(eq(schema.players.id, c.req.param('id'))).get();
+  if (!row?.photoR2Key || !row.photoRightsAttested || !row.photoContentType) return c.text('Not found', 404);
+  const obj = await c.env.MEDIA_BUCKET.get(row.photoR2Key);
+  if (!obj) return c.text('Not found', 404);
+  return new Response(obj.body, { headers: { 'Content-Type': row.photoContentType, 'Cache-Control': 'private, no-store' } });
+});
+
+// ---------- Graphics (Phase 4) ----------
+app.get('/graphics', async (c) => {
+  const db = getDb(c.env.DB);
+  const rows = await db
+    .select({
+      id: schema.generatedContent.id,
+      category: schema.generatedContent.category,
+      template: schema.generatedContent.template,
+      status: schema.generatedContent.status,
+      imageR2Key: schema.generatedContent.imageR2Key,
+      errorMessage: schema.generatedContent.errorMessage,
+      renderedAt: schema.generatedContent.renderedAt,
+      headline: schema.news.text,
+    })
+    .from(schema.generatedContent)
+    .innerJoin(schema.news, eq(schema.news.id, schema.generatedContent.newsId))
+    .orderBy(desc(schema.generatedContent.createdAt))
+    .limit(100)
+    .all();
+  return c.html(graphicsPage(rows.map((r) => ({ ...r, headline: r.headline.slice(0, 120) })), c.get('user').email, c.req.query('msg') ?? undefined));
+});
+
+// Creates the content row for a news item if needed, then queues the render.
+app.post('/news/:id/graphic', async (c) => {
+  const db = getDb(c.env.DB);
+  const newsId = c.req.param('id');
+  const news = await db.select().from(schema.news).where(eq(schema.news.id, newsId)).get();
+  if (!news) return c.text('Not found', 404);
+  if (!news.category || !templateForCategory(news.category)) {
+    return c.redirect('/news?msg=' + encodeURIComponent('This category has no graphic template.'));
+  }
+  let content = await db.select().from(schema.generatedContent).where(eq(schema.generatedContent.newsId, newsId)).get();
+  if (!content) {
+    const ts = Date.now();
+    const id = crypto.randomUUID();
+    await db.insert(schema.generatedContent).values({ id, newsId, category: news.category, status: 'DRAFT', captionLanguage: 'en', createdAt: ts, updatedAt: ts });
+    content = await db.select().from(schema.generatedContent).where(eq(schema.generatedContent.id, id)).get();
+  }
+  await c.env.GRAPHICS_QUEUE.send({ type: 'render', contentId: content!.id });
+  return c.redirect('/graphics?msg=' + encodeURIComponent('Graphic queued for rendering.'));
+});
+
+app.post('/graphics/:id/render', async (c) => {
+  const db = getDb(c.env.DB);
+  const id = c.req.param('id');
+  const row = await db.select().from(schema.generatedContent).where(eq(schema.generatedContent.id, id)).get();
+  if (!row) return c.text('Not found', 404);
+  // Clearing renderedAt lets the job run again (regenerate).
+  await db.update(schema.generatedContent).set({ renderedAt: null, updatedAt: Date.now() }).where(eq(schema.generatedContent.id, id));
+  await c.env.GRAPHICS_QUEUE.send({ type: 'render', contentId: id });
+  return c.redirect('/graphics?msg=' + encodeURIComponent('Regeneration queued.'));
+});
+
+// Private graphic preview for signed-in administrators only.
+app.get('/media/graphics/:id', async (c) => {
+  const row = await getDb(c.env.DB).select().from(schema.generatedContent).where(eq(schema.generatedContent.id, c.req.param('id'))).get();
+  if (!row?.imageR2Key) return c.text('Not found', 404);
+  const obj = await c.env.MEDIA_BUCKET.get(row.imageR2Key);
+  if (!obj) return c.text('Not found', 404);
+  return new Response(obj.body, { headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' } });
+});
+
+// Recovery and testing: render one content row synchronously (bearer-protected).
+app.post('/internal/jobs/render/:id', async (c) => {
+  if (!c.env.CRON_SECRET) return c.json({ error: 'CRON_SECRET not configured' }, 503);
+  if (!(await cronAuthorised(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
+  const outcome = await renderContent(c.env, c.req.param('id'));
+  return c.json({ outcome }, 200);
+});
+
 app.get('/logs', async (c) => {
   const rows = await getDb(c.env.DB)
     .select()
@@ -473,11 +620,32 @@ app.post('/internal/jobs/classify-pending', async (c) => {
   return c.json({ processed: pending.length, outcomes }, 200);
 });
 
+const GraphicsMessageSchema = z.object({ type: z.literal('render'), contentId: z.string().min(1).max(64) });
+
+async function handleGraphicsBatch(batch: MessageBatch<unknown>, env: Env): Promise<void> {
+  for (const msg of batch.messages) {
+    const parsed = GraphicsMessageSchema.safeParse(msg.body);
+    if (!parsed.success) {
+      await logEvent(getDb(env.DB), { level: 'ERROR', event: 'QUEUE_MESSAGE_INVALID', message: 'Dropped malformed graphics queue message' });
+      msg.ack();
+      continue;
+    }
+    try {
+      await renderContent(env, parsed.data.contentId);
+      msg.ack();
+    } catch {
+      // Storage or network failure: retry with backoff. Render failures are recorded, not thrown.
+      msg.retry({ delaySeconds: 60 });
+    }
+  }
+}
+
 const QueueMessageSchema = z.object({ type: z.literal('classify'), newsId: z.string().min(1).max(64) });
 
 export default {
   fetch: app.fetch,
   async queue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
+    if (batch.queue === 'madridpulse-graphics') return handleGraphicsBatch(batch, env);
     for (const msg of batch.messages) {
       const parsed = QueueMessageSchema.safeParse(msg.body);
       if (!parsed.success) {

@@ -61,6 +61,7 @@ export async function classifyNews(env: Env, newsId: string): Promise<ClassifyOu
       players: g.verifiedPlayers,
       formation: c.formation,
       transferConfirmation: c.transferConfirmation,
+      matchDetails: g.verifiedMatchDetails,
     };
 
     await db

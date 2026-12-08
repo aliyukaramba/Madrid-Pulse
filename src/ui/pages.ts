@@ -5,9 +5,9 @@ export const NAV_ITEMS = [
   { href: '/overview', label: 'Overview', phase: 1 },
   { href: '/news', label: 'Live News Feed', phase: 1 },
   { href: '/content', label: 'AI Content Studio', phase: 3 },
-  { href: '/graphics', label: 'Graphics Library', phase: 4 },
+  { href: '/graphics', label: 'Graphics Library', phase: 1 },
   { href: '/published', label: 'Published Posts', phase: 5 },
-  { href: '/players', label: 'Player Database', phase: 4 },
+  { href: '/players', label: 'Player Database', phase: 1 },
   { href: '/settings', label: 'Automation Settings', phase: 1 },
   { href: '/connections', label: 'API Connections', phase: 1 },
   { href: '/logs', label: 'Activity Logs', phase: 1 },
@@ -304,7 +304,7 @@ export function newsPage(rows: NewsRow[], email: string, monitor: { lastStatus: 
 <td class="mono">${esc(fmtTime(r.postedAt))}</td>
 <td>${esc(r.text)}${r.aiSummary ? `<div class="sub" style="margin:4px 0 0">${esc(r.aiSummary)}</div>` : ''}${media ? `<div class="sub" style="margin:4px 0 0">${media} media attached</div>` : ''}</td>
 <td><a href="${esc(r.sourceUrl)}" rel="noopener noreferrer" target="_blank">Original post</a></td>
-<td><span class="pill">${esc(r.status)}</span></td>
+<td><span class="pill">${esc(r.status)}</span><form method="post" action="/news/${esc(r.id)}/graphic" style="margin-top:6px"><button type="submit">Create graphic</button></form></td>
 <td>${esc(r.category ?? 'Pending classification')}</td>
 <td>${r.importanceScore === null ? '—' : esc(r.importanceScore.toFixed(2))}</td>
 <td>${esc(r.errorMessage ?? '—')}</td>
@@ -368,5 +368,105 @@ ${!opts.monitoredIdConfigured ? '<div class="notice error">REAL_MADRID_ACCOUNT_I
   <p style="margin:0">Verify the owner account (OAuth 1.0a) and the monitored official account (by ID). Makes one read call per account.</p>
   <div><button type="submit">Verify X connection</button></div>
 </form>`,
+  });
+}
+
+export interface PlayerRow {
+  id: string;
+  fullName: string;
+  position: string | null;
+  shirtNumber: number | null;
+  isActive: number;
+  source: string;
+  photoR2Key: string | null;
+  photoRightsAttested: number;
+  updatedAt: number;
+}
+
+const POSITIONS = ['', 'GK', 'DF', 'MF', 'FW'];
+
+export function playersPage(rows: PlayerRow[], email: string, message?: string): string {
+  const posOptions = (selected: string | null) =>
+    POSITIONS.map((p) => `<option value="${p}" ${(selected ?? '') === p ? 'selected' : ''}>${p || '—'}</option>`).join('');
+  const body = rows
+    .map(
+      (r) => `<tr>
+<td colspan="7" style="padding:0">
+<form method="post" action="/players/${esc(r.id)}" class="row" style="padding:10px 12px;flex-wrap:wrap;gap:8px;align-items:center">
+  <input type="text" name="fullName" value="${esc(r.fullName)}" required minlength="2" maxlength="80" style="min-width:200px">
+  <select name="position">${posOptions(r.position)}</select>
+  <input type="number" name="shirtNumber" min="1" max="99" value="${r.shirtNumber ?? ''}" style="width:90px" placeholder="No.">
+  <input type="text" name="source" value="${esc(r.source)}" required maxlength="120" style="min-width:160px" placeholder="Source">
+  <button type="submit">Save</button>
+</form>
+<div class="row" style="padding:0 12px 12px;flex-wrap:wrap;gap:12px">
+  <span class="pill ${r.isActive ? 'ok' : 'warn'}">${r.isActive ? 'Active' : 'Inactive'}</span>
+  <span class="sub" style="margin:0">${r.photoR2Key && r.photoRightsAttested ? `Photo: <a href="/media/players/${esc(r.id)}" target="_blank" rel="noopener">view</a>` : 'No authorised photo (typographic card will be used)'}</span>
+  <form method="post" action="/players/${esc(r.id)}/active" style="display:inline">
+    <input type="hidden" name="active" value="${r.isActive ? '0' : '1'}">
+    <button type="submit" class="${r.isActive ? 'danger' : ''}">${r.isActive ? 'Deactivate' : 'Reactivate'}</button>
+  </form>
+  <form method="post" action="/players/${esc(r.id)}/photo" enctype="multipart/form-data" class="row" style="gap:8px;flex-wrap:wrap">
+    <input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required>
+    <label class="check" style="font-size:12px"><input type="checkbox" name="rights" value="1" required> I hold the rights to use this photo</label>
+    <button type="submit">Upload photo</button>
+  </form>
+</div>
+</td></tr>`,
+    )
+    .join('');
+  return layout({
+    title: 'Player Database',
+    active: '/players',
+    email,
+    body: `<h1>Player Database</h1>
+<p class="sub">Squad data used by graphics. Only players you deactivate are excluded. Photos are used only when you confirm you hold their rights; photos are never generated.</p>
+${message ? `<div class="notice">${esc(message)}</div>` : ''}
+<form method="post" action="/players" class="card panel" style="margin-bottom:20px">
+  <h2 style="margin:0">Add player</h2>
+  <label>Full name <input type="text" name="fullName" required minlength="2" maxlength="80"></label>
+  <label>Position <select name="position">${posOptions(null)}</select></label>
+  <label>Shirt number (1–99) <input type="number" name="shirtNumber" min="1" max="99"></label>
+  <label>Source of information <input type="text" name="source" required maxlength="120" value="manual"></label>
+  <div><button type="submit">Add player</button></div>
+</form>
+<table><tbody>${body || '<tr><td>No players yet.</td></tr>'}</tbody></table>`,
+  });
+}
+
+export interface GraphicRow {
+  id: string;
+  category: string;
+  template: string | null;
+  status: string;
+  imageR2Key: string | null;
+  errorMessage: string | null;
+  headline: string | null;
+  renderedAt: number | null;
+}
+
+export function graphicsPage(rows: GraphicRow[], email: string, message?: string): string {
+  const body = rows
+    .map(
+      (r) => `<tr>
+<td>${esc(r.headline ?? '—')}<div class="sub" style="margin:2px 0 0">${esc(r.category)}</div></td>
+<td>${esc(r.template ?? '—')}</td>
+<td><span class="pill">${esc(r.status)}</span></td>
+<td>${r.imageR2Key ? `<a href="/media/graphics/${esc(r.id)}" target="_blank" rel="noopener">View PNG</a>` : '—'}</td>
+<td>${esc(r.renderedAt ? fmtTime(r.renderedAt) : '—')}</td>
+<td class="warn">${esc(r.errorMessage ?? '')}</td>
+<td><form method="post" action="/graphics/${esc(r.id)}/render"><button type="submit">${r.imageR2Key ? 'Regenerate' : 'Render'}</button></form></td>
+</tr>`,
+    )
+    .join('');
+  return layout({
+    title: 'Graphics Library',
+    active: '/graphics',
+    email,
+    body: `<h1>Graphics Library</h1>
+<p class="sub">Generated graphics are stored in a private bucket. Images appear here for review only; they are not public until published.</p>
+${message ? `<div class="notice">${esc(message)}</div>` : ''}
+<table><thead><tr><th>Story</th><th>Template</th><th>Status</th><th>Image</th><th>Rendered</th><th>Error</th><th></th></tr></thead>
+<tbody>${body || '<tr><td colspan="7">No graphics yet. Use "Create graphic" on a news item.</td></tr>'}</tbody></table>`,
   });
 }

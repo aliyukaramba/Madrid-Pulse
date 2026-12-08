@@ -6,6 +6,10 @@
 	"compatibility_flags": [
 		"nodejs_compat"
 	],
+	"rules": [
+		{ "type": "Data", "globs": ["**/*.ttf"], "fallthrough": true },
+		{ "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true }
+	],
 	"observability": {
 		"enabled": true
 	},
@@ -61,6 +65,13 @@
 			{
 				"queue": "madridpulse-ai",
 				"max_batch_size": 5,
+				"max_batch_timeout": 5,
+				"max_retries": 5,
+				"dead_letter_queue": "madridpulse-dlq"
+			},
+			{
+				"queue": "madridpulse-graphics",
+				"max_batch_size": 3,
 				"max_batch_timeout": 5,
 				"max_retries": 5,
 				"dead_letter_queue": "madridpulse-dlq"

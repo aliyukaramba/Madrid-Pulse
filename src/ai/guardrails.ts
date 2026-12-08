@@ -16,6 +16,8 @@ export interface GuardrailResult {
   /** Players the source text actually names. Unverified names are removed. */
   verifiedPlayers: Classification['players'];
   droppedPlayers: string[];
+  /** Match details that the source text actually contains. Others are set to null. */
+  verifiedMatchDetails: Classification['matchDetails'];
   reasons: string[];
 }
 
@@ -32,16 +34,28 @@ export function evaluateGuardrails(input: GuardrailInput): GuardrailResult {
   const { classification: c, sourceText, confidenceThreshold, enabledCategories } = input;
   const reasons: string[] = [];
 
+  // Match details are kept only if the post text contains them. Scores and times must match exactly.
+  const md = c.matchDetails;
+  const verifiedMatchDetails: Classification['matchDetails'] = {
+    opponent: md.opponent && namedInSource(md.opponent, sourceText) ? md.opponent : null,
+    competition: md.competition && namedInSource(md.competition, sourceText) ? md.competition : null,
+    kickoff: md.kickoff && namedInSource(md.kickoff, sourceText) ? md.kickoff : null,
+    stadium: md.stadium && namedInSource(md.stadium, sourceText) ? md.stadium : null,
+    score: md.score && namedInSource(md.score, sourceText) ? md.score : null,
+  };
+  const unverifiedDetails = (Object.keys(md) as (keyof typeof md)[]).filter((k) => md[k] && verifiedMatchDetails[k] === null);
+  if (unverifiedDetails.length) reasons.push(`Dropped match details not in source: ${unverifiedDetails.join(', ')}`);
+
   // Players must be named in the source. Anything else is removed, not trusted.
   const verifiedPlayers = c.players.filter((p) => namedInSource(p.name, sourceText));
   const droppedPlayers = c.players.filter((p) => !namedInSource(p.name, sourceText)).map((p) => p.name);
   if (droppedPlayers.length) reasons.push(`Removed players not named in source: ${droppedPlayers.join(', ')}`);
 
   if (!c.important) {
-    return { decision: 'IGNORED', verifiedPlayers, droppedPlayers, reasons: [...reasons, 'Not important'] };
+    return { decision: 'IGNORED', verifiedPlayers, droppedPlayers, verifiedMatchDetails, reasons: [...reasons, 'Not important'] };
   }
   if (!enabledCategories.includes(c.category)) {
-    return { decision: 'IGNORED', verifiedPlayers, droppedPlayers, reasons: [...reasons, `Category ${c.category} is disabled`] };
+    return { decision: 'IGNORED', verifiedPlayers, droppedPlayers, verifiedMatchDetails, reasons: [...reasons, `Category ${c.category} is disabled`] };
   }
 
   // Anything below is sent to a human, not published.
@@ -72,5 +86,5 @@ export function evaluateGuardrails(input: GuardrailInput): GuardrailResult {
   const leaked = droppedPlayers.filter((n) => captionNorm.includes(normalise(n)));
   if (leaked.length) flag(`Caption mentions unverified player(s): ${leaked.join(', ')}`);
 
-  return { decision, verifiedPlayers, droppedPlayers, reasons };
+  return { decision, verifiedPlayers, droppedPlayers, verifiedMatchDetails, reasons };
 }

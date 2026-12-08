@@ -21,6 +21,13 @@ export const ClassificationSchema = z.object({
     )
     .max(30),
   formation: z.string().min(3).max(10).nullable(),
+  matchDetails: z.object({
+    opponent: z.string().min(2).max(60).nullable(),
+    competition: z.string().min(2).max(60).nullable(),
+    kickoff: z.string().min(3).max(20).nullable(),
+    stadium: z.string().min(2).max(60).nullable(),
+    score: z.string().min(3).max(15).nullable(),
+  }),
   transferConfirmation: z.enum(TRANSFER_CONFIRMATIONS),
   caption: z.string().min(1).max(280),
   generateGraphic: z.boolean(),
@@ -36,7 +43,7 @@ export const CLASSIFICATION_JSON_SCHEMA = {
   additionalProperties: false,
   required: [
     'important', 'category', 'confidence', 'headline', 'players', 'formation',
-    'transferConfirmation', 'caption', 'generateGraphic', 'summary', 'reason',
+    'transferConfirmation', 'matchDetails', 'caption', 'generateGraphic', 'summary', 'reason',
   ],
   properties: {
     important: { type: 'boolean' },
@@ -56,6 +63,18 @@ export const CLASSIFICATION_JSON_SCHEMA = {
       },
     },
     formation: { type: ['string', 'null'] },
+    matchDetails: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['opponent', 'competition', 'kickoff', 'stadium', 'score'],
+      properties: {
+        opponent: { type: ['string', 'null'] },
+        competition: { type: ['string', 'null'] },
+        kickoff: { type: ['string', 'null'] },
+        stadium: { type: ['string', 'null'] },
+        score: { type: ['string', 'null'] },
+      },
+    },
     transferConfirmation: { type: 'string', enum: [...TRANSFER_CONFIRMATIONS] },
     caption: { type: 'string' },
     generateGraphic: { type: 'boolean' },
@@ -75,4 +94,5 @@ Rules:
 - Ordinary training photos, promotional or unrelated commercial posts, and engagement bait are not important.
 - confidence is your certainty that the category and importance are right, from 0 to 1.
 - caption is one short sentence in English that restates only what the post says. Do not add hashtags, emoji or opinions.
+- matchDetails: copy opponent, competition, kickoff, stadium and score only when the post states them. Use null otherwise. Never guess a score or a time.
 - Respond only with the JSON object described by the schema.`;

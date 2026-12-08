@@ -22,6 +22,8 @@ export const players = sqliteTable(
     shirtNumber: integer('shirt_number'),
     photoUrl: text('photo_url'),
     photoR2Key: text('photo_r2_key'),
+    photoContentType: text('photo_content_type'),
+    photoRightsAttested: integer('photo_rights_attested').notNull().default(0),
     isActive: integer('is_active').notNull().default(1),
     source: text('source').notNull().default('manual'),
     createdAt: integer('created_at').notNull(),
@@ -75,6 +77,8 @@ export const generatedContent = sqliteTable(
     captionLanguage: text('caption_language').notNull().default('en'),
     imageR2Key: text('image_r2_key'),
     imagePublicUrl: text('image_public_url'),
+    renderAttempts: integer('render_attempts').notNull().default(0),
+    renderedAt: integer('rendered_at'),
     status: text('status', { enum: ['DRAFT', 'READY', 'PUBLISHING', 'PUBLISHED', 'DELETED'] })
       .notNull()
       .default('DRAFT'),

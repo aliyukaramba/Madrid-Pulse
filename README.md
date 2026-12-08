@@ -11,7 +11,7 @@ Automated Real Madrid news intelligence and X publishing platform, built to run 
 | 1 | Project init, Cloudflare config, D1 schema + migrations, authentication, admin dashboard shell, health, audit logs | **Done** |
 | 2 | X API connection (OAuth 1.0a + bearer), official account verification by ID, news monitoring, duplicate detection, news feed, mock X mode | **Done (live X path untested against the real API)** |
 | 3 | AI classification (Zod-validated), guardrails, importance scoring, draft captions, mock AI mode | **Done (live OpenAI path untested against the real API)** |
-| 4 | Player database, graphic templates, image generation, R2 integration | Not started |
+| 4 | Player database, graphic templates (SVG to PNG), R2 storage, authorised photos | **Built; render path verified locally in workerd** (AI background images not yet implemented) |
 | 5 | X media upload, automatic publishing, publishing history, retry handling | Not started |
 | 6 | Cron automation, queue consumers, security hardening, test suite, production deploy | Not started |
 
@@ -202,6 +202,35 @@ curl -X POST -H "Authorization: Bearer $CRON_SECRET" "http://localhost:8787/inte
 This classifies up to 10 posts still in DISCOVERED and returns the outcome counts. Replaying it is safe.
 
 Errors: transient failures (OpenAI 429 or 5xx) return the post to the queue for retry. Permanent failures mark it FAILED with the reason.
+
+## Phase 4: players and graphics
+
+**Player database** (`/players`): add, edit, deactivate and reactivate players. Each player has a name, position, shirt number and a source. A photo can be uploaded only with the rights box ticked. Files are checked by their bytes (JPEG, PNG or WebP, up to 5 MB), and stored in the private bucket. Photos are shown only to signed-in administrators.
+
+**Graphics** (`/graphics`): six templates, each rendered from verified data only.
+
+| Template | Used for | Size |
+|---|---|---|
+| Starting XI | STARTING_XI | 1080×1350 |
+| Squad | SQUAD_ANNOUNCEMENT | 1080×1350 |
+| Matchday | MATCHDAY | 1200×675 |
+| Match result | MATCH_RESULT | 1200×675 |
+| Player | PLAYER_ANNOUNCEMENT | 1200×675 |
+| Injury | INJURY_UPDATE | 1200×675 |
+
+How rendering works: templates are written as SVG (`src/graphics/templates.ts`). Resvg (WASM) converts them to PNG, using bundled Inter TTF fonts. The PNG is stored at `graphics/<contentId>.png` in the private bucket, and the key is saved in D1.
+
+Rules that apply to every graphic:
+
+- A player is drawn with a photo only if the database has an authorised photo for an exact name match. Otherwise the card shows initials on a navy tile. No portrait is ever generated.
+- Match details (opponent, competition, kick-off, stadium, score) appear only when the post text contains them. The classifier returns them, and guardrails remove any that the text doesn't support.
+- Names and captions are escaped, so post text cannot inject markup.
+
+Triggers: "Create graphic" on a news row queues a render on `GRAPHICS_QUEUE`. "Regenerate" in the library does the same. Rendering is idempotent: a row that already has a render is skipped unless it's regenerated.
+
+**Not yet built:** AI-generated background images. The current backgrounds are a gradient. The `OPENAI_IMAGE_MODEL` var exists, but nothing calls it.
+
+**Bundle and runtime limits:** the Worker bundle is about 1.9 MB gzipped, under the free plan's 3 MB limit, but rendering uses significant CPU time. Run the render queue on a paid Workers plan, where CPU limits are much higher.
 
 ## Production security checklist
 

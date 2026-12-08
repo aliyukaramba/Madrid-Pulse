@@ -15,6 +15,7 @@ function base(overrides: Partial<Classification> = {}): Classification {
     players: [{ name: 'Jude Bellingham', position: 'MF' }],
     formation: null,
     transferConfirmation: 'NOT_APPLICABLE',
+    matchDetails: { opponent: null, competition: null, kickoff: null, stadium: null, score: null },
     caption: 'Jude Bellingham is named in the squad.',
     generateGraphic: true,
     summary: 'Squad news.',
@@ -154,5 +155,33 @@ describe('importance score', () => {
   it('clamps confidence to 0 to 1', () => {
     expect(importanceScore('MATCH_RESULT', 5)).toBe(0.9);
     expect(importanceScore('MATCH_RESULT', -1)).toBe(0);
+  });
+});
+
+describe('match details verification', () => {
+  it('keeps an opponent and score only when the post contains them', () => {
+    const source = 'Matchday! We face Test Opponent at 20:00. Full time 2-1.';
+    const r = evaluateGuardrails({
+      classification: base({
+        category: 'MATCH_RESULT',
+        players: [],
+        matchDetails: { opponent: 'Test Opponent', competition: 'La Liga', kickoff: '20:00', stadium: null, score: '2-1' },
+      }),
+      sourceText: source,
+      confidenceThreshold: 0.9,
+      enabledCategories: ENABLED,
+    });
+    expect(r.verifiedMatchDetails).toEqual({ opponent: 'Test Opponent', competition: null, kickoff: '20:00', stadium: null, score: '2-1' });
+    expect(r.reasons.join(' ')).toMatch(/Dropped match details/);
+  });
+
+  it('drops a score the post never states', () => {
+    const r = evaluateGuardrails({
+      classification: base({ category: 'MATCH_RESULT', players: [], matchDetails: { opponent: null, competition: null, kickoff: null, stadium: null, score: '3-0' } }),
+      sourceText: 'Full time, a hard-fought win.',
+      confidenceThreshold: 0.9,
+      enabledCategories: ENABLED,
+    });
+    expect(r.verifiedMatchDetails.score).toBeNull();
   });
 });
