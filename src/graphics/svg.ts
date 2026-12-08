@@ -53,10 +53,15 @@ export function photo(id: string, x: number, y: number, size: number, dataUrl: s
     `<image x="${x}" y="${y}" width="${size}" height="${size}" href="${dataUrl}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${id})"/>`;
 }
 
-export function svgDocument(width: number, height: number, body: string): string {
+export function svgDocument(width: number, height: number, body: string, backgroundDataUrl?: string | null): string {
+  const art = backgroundDataUrl
+    ? `<image x="0" y="0" width="${width}" height="${height}" href="${backgroundDataUrl}" preserveAspectRatio="xMidYMid slice"/>` +
+      // Dark overlay keeps text legible over any artwork.
+      `<rect width="${width}" height="${height}" fill="#05101f" fill-opacity="0.6"/>`
+    : `<rect width="${width}" height="${height}" fill="url(#bg)"/>`;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
     `<defs><linearGradient id="bg" x1="0" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#0b1d3a"/><stop offset="1" stop-color="#05101f"/></linearGradient></defs>` +
-    `<rect width="${width}" height="${height}" fill="url(#bg)"/>` +
+    art +
     body +
     `</svg>`;
 }

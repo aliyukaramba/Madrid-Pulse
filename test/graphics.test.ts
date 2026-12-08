@@ -105,3 +105,29 @@ describe('player matching', () => {
     expect(matchPlayerByName(rows, 'Lionel Messi')).toBeNull();
   });
 });
+
+describe('AI background', () => {
+  it('uses a portrait background for the Starting XI and squad, landscape otherwise', async () => {
+    const { backgroundKey } = await import('../src/graphics/background');
+    expect(backgroundKey('STARTING_XI')).toBe('backgrounds/STARTING_XI-portrait.png');
+    expect(backgroundKey('MATCH_RESULT')).toBe('backgrounds/MATCH_RESULT-landscape.png');
+  });
+
+  it('returns null in mock mode without calling the network', async () => {
+    const { getBackground } = await import('../src/graphics/background');
+    const env = { AI_MODE: 'mock' } as unknown as import('../src/env').Env;
+    expect(await getBackground(env, 'PLAYER')).toBeNull();
+  });
+
+  it('places the artwork behind a dark overlay when one is supplied', () => {
+    const svg = buildTemplate('MATCH_RESULT', { headline: 'Result', score: '2-1', background: 'data:image/png;base64,AAAA' });
+    expect(svg).toContain('href="data:image/png;base64,AAAA"');
+    expect(svg).toContain('fill-opacity="0.6"');
+  });
+
+  it('falls back to the gradient when no background is supplied', () => {
+    const svg = buildTemplate('MATCH_RESULT', { headline: 'Result', score: '2-1' });
+    expect(svg).not.toContain('<image');
+    expect(svg).toContain('fill="url(#bg)"');
+  });
+});

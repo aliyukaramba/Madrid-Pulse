@@ -25,6 +25,8 @@ export interface TemplateData {
   dateLabel?: string | null;
   players?: PlayerCard[];
   injuryNote?: string | null;
+  /** Optional AI background as a data URL. Null uses the gradient. */
+  background?: string | null;
 }
 
 export const SPECS: Record<TemplateName, { width: number; height: number }> = {
@@ -85,7 +87,7 @@ function startingXi(d: TemplateData): string {
     return tile(`xi${i}`, startX + col * (w + gap), 170 + row * (h + 16), w, h, p, p.position === 'GK');
   });
   const empty = players.length === 0 ? text(width / 2, 400, 'Starting eleven not yet verified', { size: 24, fill: PALETTE.muted, anchor: 'middle' }) : '';
-  return svgDocument(width, height, header(width, d.headline, subtitle) + tiles.join('') + empty + footer(width, height));
+  return svgDocument(width, height, header(width, d.headline, subtitle) + tiles.join('') + empty + footer(width, height), d.background);
 }
 
 function squad(d: TemplateData): string {
@@ -108,7 +110,7 @@ function squad(d: TemplateData): string {
     });
     y += Math.ceil(list.length / perRow) * (h + 12) + 16;
   }
-  return svgDocument(width, height, header(width, d.headline, d.dateLabel ?? null) + body + footer(width, height));
+  return svgDocument(width, height, header(width, d.headline, d.dateLabel ?? null) + body + footer(width, height), d.background);
 }
 
 function matchday(d: TemplateData): string {
@@ -123,7 +125,7 @@ function matchday(d: TemplateData): string {
   const body = rows
     .map(([k, v], i) => text(60, 200 + i * 70, k.toUpperCase(), { size: 20, weight: 700, fill: PALETTE.gold }) + text(300, 200 + i * 70, clip(v, 40), { size: 34, weight: 700, fill: PALETTE.white }))
     .join('');
-  return svgDocument(width, height, header(width, d.headline, 'MATCHDAY') + body + footer(width, height));
+  return svgDocument(width, height, header(width, d.headline, 'MATCHDAY') + body + footer(width, height), d.background);
 }
 
 function matchResult(d: TemplateData): string {
@@ -131,7 +133,7 @@ function matchResult(d: TemplateData): string {
   const body =
     text(width / 2, 320, d.opponent ? clip(d.opponent, 40) : 'Final score', { size: 36, fill: PALETTE.muted, anchor: 'middle' }) +
     text(width / 2, 470, d.score ?? 'Score not verified', { size: 120, weight: 700, fill: d.score ? PALETTE.gold : PALETTE.muted, anchor: 'middle' });
-  return svgDocument(width, height, header(width, d.headline, [d.competition, d.dateLabel].filter(Boolean).join('  ·  ') || null) + body + footer(width, height));
+  return svgDocument(width, height, header(width, d.headline, [d.competition, d.dateLabel].filter(Boolean).join('  ·  ') || null) + body + footer(width, height), d.background);
 }
 
 function singlePlayer(d: TemplateData, note: string, title: string, subtitle: string | null): string {
@@ -140,7 +142,7 @@ function singlePlayer(d: TemplateData, note: string, title: string, subtitle: st
   const lines = wrap(note, 46, 6);
   const picture = p ? tile('solo', 80, 180, 320, 400, p, true) : '';
   const noteText = lines.map((line, i) => text(460, 260 + i * 40, line, { size: 26, fill: PALETTE.white })).join('');
-  return svgDocument(width, height, header(width, title, subtitle) + picture + noteText + footer(width, height));
+  return svgDocument(width, height, header(width, title, subtitle) + picture + noteText + footer(width, height), d.background);
 }
 
 function playerAnnouncement(d: TemplateData): string {

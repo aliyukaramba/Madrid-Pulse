@@ -11,7 +11,7 @@ Automated Real Madrid news intelligence and X publishing platform, built to run 
 | 1 | Project init, Cloudflare config, D1 schema + migrations, authentication, admin dashboard shell, health, audit logs | **Done** |
 | 2 | X API connection (OAuth 1.0a + bearer), official account verification by ID, news monitoring, duplicate detection, news feed, mock X mode | **Done (live X path untested against the real API)** |
 | 3 | AI classification (Zod-validated), guardrails, importance scoring, draft captions, mock AI mode | **Done (live OpenAI path untested against the real API)** |
-| 4 | Player database, graphic templates (SVG to PNG), R2 storage, authorised photos | **Built; render path verified locally in workerd** (AI background images not yet implemented) |
+| 4 | Player database, graphic templates (SVG to PNG), R2 storage, authorised photos, AI backgrounds | **Built; render path verified locally in workerd. Live image-model call not yet verified (no network access to OpenAI from the build sandbox)** |
 | 5 | X media upload, automatic publishing, publishing history, retry handling | Not started |
 | 6 | Cron automation, queue consumers, security hardening, test suite, production deploy | Not started |
 
@@ -228,7 +228,7 @@ Rules that apply to every graphic:
 
 Triggers: "Create graphic" on a news row queues a render on `GRAPHICS_QUEUE`. "Regenerate" in the library does the same. Rendering is idempotent: a row that already has a render is skipped unless it's regenerated.
 
-**Not yet built:** AI-generated background images. The current backgrounds are a gradient. The `OPENAI_IMAGE_MODEL` var exists, but nothing calls it.
+**AI backgrounds:** when `AI_MODE=live`, each template's background is generated once with `OPENAI_IMAGE_MODEL` and cached in R2 under `backgrounds/`. The prompt forbids people, faces, text and crests, and a dark overlay keeps text readable. If generation fails, or no key is set, the card uses the gradient, and the render still completes. The request shape follows OpenAI's Images API, but it has not been tested against the live service.
 
 **Bundle and runtime limits:** the Worker bundle is about 1.9 MB gzipped, under the free plan's 3 MB limit, but rendering uses significant CPU time. Run the render queue on a paid Workers plan, where CPU limits are much higher.
 

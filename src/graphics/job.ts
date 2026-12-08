@@ -6,6 +6,7 @@ import { getDb, logEvent } from '../db/client';
 import * as schema from '../db/schema';
 import type { Env } from '../env';
 import { renderPng } from './render';
+import { getBackground } from './background';
 import { buildTemplate, SPECS, templateForCategory, type PlayerCard, type TemplateData } from './templates';
 import { toDataUrl, sniffPhoto, MAX_PHOTO_BYTES } from './sniff';
 import { matchPlayerByName } from '../players/repo';
@@ -82,7 +83,8 @@ export async function renderContent(env: Env, contentId: string): Promise<Render
   let png: Uint8Array;
   try {
     const spec = SPECS[templateName];
-    png = await renderPng(buildTemplate(templateName, data), spec.width);
+    const background = await getBackground(env, templateName);
+    png = await renderPng(buildTemplate(templateName, { ...data, background }), spec.width);
   } catch (err) {
     return failRender(db, contentId, news.id, `Render failed: ${String(err)}`, err instanceof Error ? err.stack : undefined);
   }
